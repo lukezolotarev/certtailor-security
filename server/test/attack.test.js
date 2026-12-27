@@ -39,7 +39,7 @@ const outside = (url, text, method, idem) => {
 const start = (bindings) => new CF.Miniflare(CF.convertV4MiniflareOptions({ modules: true, scriptPath: new URL('../src/index.js', import.meta.url).pathname.slice(process.platform === 'win32' ? 1 : 0), compatibilityDate: '2026-06-01',
   d1Databases: ['DB'], bindings, serviceBindings: { ASSETS: () => new CF.Response('page') }, outboundService: async (req) => { const a = outside(req.url, await req.text(), req.method, req.headers.get('Idempotency-Key')); return CF.Response.json(a.body, { status: a.status }); } }));
 if (!CF) globalThis.fetch = async (url, init) => {
-  if (hang && url.includes(hang)) return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason))); // Never answers.
+  if (hang && new URL(url).hostname === hang) return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason))); // Never answers.
   const a = outside(url, String(init.body ?? ''), init.method, init.headers?.['Idempotency-Key']); return Response.json(a.body, { status: a.status });
 };
 const ask = async (path, init, env) => {
