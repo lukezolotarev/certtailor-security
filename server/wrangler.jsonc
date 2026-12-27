@@ -1,0 +1,44 @@
+{
+  // Secrets never go in this file. Enter them with "wrangler secret put <NAME>":
+  // HASH_KEY, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, EMAIL_API_KEY, TURNSTILE_SECRET
+  "name": "certtailor",
+  "main": "src/index.js",
+  "compatibility_date": "2026-06-01",
+  "send_metrics": false,
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "example.com", "custom_domain": true }],
+  // A mistyped address shows 404.html and doesn't start the server.
+  "assets": { "directory": "../public", "binding": "ASSETS", "run_worker_first": ["/api/*"], "not_found_handling": "404-page" },
+  "d1_databases": [{ "binding": "DB", "database_name": "certtailor", "database_id": "REPLACE_ME", "migrations_dir": "migrations" }],
+  // Turns away an address that sends more than 120 requests a minute, before the database is used.
+  "ratelimits": [{ "name": "FLOOD", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
+    // The visitor counts stop counting an address after 20 messages a minute.
+    { "name": "VISITS", "namespace_id": "1002", "simple": { "limit": 20, "period": 60 } }],
+  "triggers": { "crons": ["17 * * * *"] },
+  // Keeps the server's own error lines for a few days. "invocation_logs" stays off, because those would hold visitors' network addresses.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "vars": {
+    "SITE": "https://example.com",
+    "LIVE": "no",
+    // While LIVE is "no", only these addresses can sign in. Stripe's test cards are public.
+    "TESTERS": "support@example.com",
+    "EXAMS": "secplus,netplus,pentest,cissp,ccna,ceh,aplus-core1,aplus-core2,linuxplus,sc900,ccst-cyber,isc2-cc,cysa,securityx,cism,cisa",
+    // Exams no longer sold. People who bought one keep it. Never just delete an exam from EXAMS.
+    "PAST_EXAMS": "",
+    // Cloudflare Turnstile (the "are you human" check at sign-in). The site won't run with LIVE "yes" without it.
+    "TURNSTILE_SITE_KEY": "REPLACE_ME",
+    "EMAIL_FROM": "CertTailor <hello@example.com>",
+    "SUPPORT_EMAIL": "support@example.com",
+    // Only this account can open the stats page and download the email list.
+    "OWNER_EMAIL": "support@example.com",
+    // How many visit messages are counted in a day. Keeps the free database plan's daily writes for sign-in and payments.
+    "STATS_A_DAY": "8000",
+    // "on" makes Stripe add sales tax at checkout.
+    "STRIPE_TAX": "off",
+    "STRIPE_PRICE_MONTHLY": "price_REPLACE_ME",
+    "STRIPE_PRICE_YEARLY": "price_REPLACE_ME",
+    "STRIPE_PRICE_SINGLE": "price_REPLACE_ME",
+    "STRIPE_PRICE_BUNDLE": "price_REPLACE_ME"
+  }
+}
