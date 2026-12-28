@@ -135,7 +135,7 @@ async function alertOwner(env, subject, text, idem) {
   catch (e) { console.error('alert: ' + e.message); }
   // The usual email service may be the thing that broke. Cloudflare can send to one confirmed address of ours for free.
   if (!env.BACKUP_MAIL || !env.ALERT_TO) return false;
-  try { await env.BACKUP_MAIL.send({ to: env.ALERT_TO, from: env.EMAIL_FROM.match(/[^<\s]+@[^>\s]+/)[0], subject: 'CertTailor needs you: ' + subject, text }); return true; }
+  try { await env.BACKUP_MAIL.send({ to: env.ALERT_TO, from: env.EMAIL_FROM.split(/[<>]/).find((x) => x.includes('@')).trim(), subject: 'CertTailor needs you: ' + subject, text }); return true; }
   catch (e) { console.error('backup alert: ' + e.message); return false; }
 }
 /** Warns the owner once per key, until the time given. If the email can't be sent, the next check tries again. */
