@@ -132,7 +132,11 @@ async function alertOwner(env, subject, text, idem) {
   console.error('needs a person: ' + subject);
   if (!env.SUPPORT_EMAIL) return true;
   try { await sendEmail(env, env.SUPPORT_EMAIL, 'CertTailor needs you: ' + subject, text, idem); return true; }
-  catch (e) { console.error('alert: ' + e.message); return false; }
+  catch (e) { console.error('alert: ' + e.message); }
+  // The usual email service may be the thing that broke. Cloudflare can send to one confirmed address of ours for free.
+  if (!env.BACKUP_MAIL || !env.ALERT_TO) return false;
+  try { await env.BACKUP_MAIL.send({ to: env.ALERT_TO, from: env.EMAIL_FROM.match(/[^<\s]+@[^>\s]+/)[0], subject: 'CertTailor needs you: ' + subject, text }); return true; }
+  catch (e) { console.error('backup alert: ' + e.message); return false; }
 }
 /** Warns the owner once per key, until the time given. If the email can't be sent, the next check tries again. */
 async function warnOwner(env, key, until, subject, text) {
@@ -141,6 +145,16 @@ async function warnOwner(env, key, until, subject, text) {
   if (first && !await alertOwner(env, subject, text, 'told-' + key + '-' + until)) await env.DB.prepare('DELETE FROM rate_limits WHERE key = ?').bind('told:' + key).run();
 }
 const warnManyCodes = (env, until) => warnOwner(env, 'emails', until, 'Sign-in emails may run out today', `At least ${MANY_CODES} sign-in codes were asked for in the last day, and each one is an email. Resend's free plan stops at 100 emails a day. After that, new customers can't sign in or buy.\n\nWhat to do: docs/incident-plan.md, part 8.`);
+/** Runs after the answer has gone out, so it can't slow down or break what the customer is doing. */
+async function onTheSide(ctx, work) {
+  const safe = work.catch((e) => console.error('warning: ' + e.message));
+  if (ctx?.waitUntil) ctx.waitUntil(safe); else await safe;
+}
+/** The hourly job can't report that it stopped, so sign-ins check on it. Each run leaves a mark that is good for 3 hours. */
+async function checkHourly(env) {
+  const mark = await env.DB.prepare("SELECT resets_at FROM rate_limits WHERE key = 'hourly'").first();
+  if (mark && mark.resets_at <= now()) await warnOwner(env, 'hourly-stopped', now() + DAY, 'The hourly job has stopped', `The job that sends warnings, plan emails and reminders hasn't run for at least 3 hours. Sign-in and buying still work.\n\nWhat to do: docs/incident-plan.md, part 12.`);
+}
 /** Payment notices are saved together with the payment event and sent afterwards, so a failed email is tried again every hour. */
 async function sendNotices(env) {
   const rows = (await env.DB.prepare("SELECT id, detail FROM audit_log WHERE action = 'owner_notice' ORDER BY id LIMIT 20").all()).results;
@@ -187,7 +201,12 @@ async function startLogin(req, env, ctx) {
   await env.DB.prepare('INSERT INTO login_codes (id, email, code_hash, tries, expires_at) VALUES (?, ?, ?, 0, ?)')
     .bind(id, email, await hmac(env.HASH_KEY, 'code:' + id + ':' + email + ':' + code), now() + CODE_LIFE).run();
   try { await sendCode(env, email, code); }
-  catch (e) { console.error('sign-in code: ' + e.message); throw new Stop(503, 'We can\'t send sign-in codes right now. Try again in a little while.'); }
+  catch (e) {
+    console.error('sign-in code: ' + e.message);
+    await onTheSide(ctx, warnOwner(env, 'email-down', now() + DAY, 'Sign-in emails are failing', `A customer just asked for a sign-in code and the email couldn't be sent, so nobody new can sign in or buy.\n\nReason: ${e.message}\n\nWhat to do: docs/incident-plan.md, part 10.`));
+    throw new Stop(503, 'We can\'t send sign-in codes right now. Try again in a little while.');
+  }
+  await onTheSide(ctx, checkHourly(env));
   if (today.hits >= MANY_CODES) { // Sent on the side, so it can't slow down or stop this customer's sign-in.
     const warning = warnManyCodes(env, today.resets_at).catch((e) => console.error('warning: ' + e.message));
     if (ctx?.waitUntil) ctx.waitUntil(warning); else await warning;
@@ -687,6 +706,21 @@ async function deleteAccount(req, env) {
 /* ---------- Watching for attacks ----------
    Every hour the server reads its own counters and emails the owner when something looks wrong. Each warning goes out once a day at most.
    It adds no writes during an attack, because the limits above already keep the counts. */
+/** Compares Stripe's list of paid checkouts with ours. It also shows that our Stripe key still works. */
+async function watchPayments(env, t) {
+  let list;
+  try { list = (await stripe(env, `checkout/sessions?status=complete&limit=100&created[gte]=${t - 3 * DAY}`, null, null, 'GET')).data; }
+  catch (e) {
+    if (e instanceof Stop) return; // Stripe didn't answer in time. The next hour looks again.
+    return warnOwner(env, 'stripe', t + DAY, 'Stripe is refusing the site', `The site asked Stripe for its latest payments and was refused, so buying probably doesn't work.\n\nReason: ${e.message}\n\nWhat to do: docs/incident-plan.md, part 11.`);
+  }
+  // Someone can take 31 minutes to pay, and Stripe's message can take a little longer.
+  for (const s of list.filter((x) => x.payment_status !== 'unpaid' && x.created < t - 60 * MIN && x.metadata?.user_id)) {
+    const sub = typeof s.subscription === 'string' ? s.subscription : s.subscription?.id;
+    if (await env.DB.prepare('SELECT source FROM access WHERE source IN (?, ?)').bind(s.id, sub || s.id).first() || !await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(s.metadata.user_id).first()) continue;
+    await warnOwner(env, 'paid:' + s.id, t + 4 * DAY, 'Someone paid but has no access', `A checkout was paid over an hour ago, and the site never opened the exam. Stripe's messages to the site may be switched off or failing.\n\nCheckout: ${s.id}\n\nWhat to do: docs/incident-plan.md, part 11.`);
+  }
+}
 const MANY_WRONG_CODES = 100, MANY_CODES = 70; // Resend's free plan sends 100 emails a day, and each code is one, used or not.
 async function watchForAttacks(env, t) {
   const warn = (key, subject, text) => warnOwner(env, key, t + DAY, subject, text);
@@ -750,6 +784,8 @@ export default {
     catch (e) {
       if (e instanceof Stop) return send({ error: e.message }, e.status, e.headers);
       console.error(e.message); // Details stay in the server log and never reach the visitor.
+      const path = new URL(req.url).pathname; // A settings problem has its own warning, from the hourly job.
+      if (!String(e.message).startsWith('setup:')) await onTheSide(ctx, warnOwner(env, 'error:' + path, now() + DAY, 'A page showed an error', `A customer saw "Something went wrong on our side".\n\nWhere: ${path}\nReason: ${e.message}\n\nThis is sent once a day for each place. What to do: docs/incident-plan.md, part 12.`));
       return send({ error: 'Something went wrong on our side. Try again in a minute.' }, 500);
     }
   },
@@ -758,7 +794,9 @@ export default {
     const t = now();
     await watchForAttacks(env, t).catch((e) => console.error('watch: ' + e.message)); // Before the counters are cleared, and never in the way of the rest.
     await sendNotices(env).catch((e) => console.error('notices: ' + e.message));
+    await watchPayments(env, t).catch((e) => console.error('payments: ' + e.message));
     await env.DB.batch([
+      env.DB.prepare("INSERT INTO rate_limits (key, hits, resets_at) VALUES ('hourly', 1, ?1) ON CONFLICT(key) DO UPDATE SET resets_at = ?1").bind(t + 180 * MIN),
       env.DB.prepare('DELETE FROM login_codes WHERE expires_at <= ?').bind(t),
       env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(t),
       env.DB.prepare('DELETE FROM rate_limits WHERE resets_at <= ?').bind(t),

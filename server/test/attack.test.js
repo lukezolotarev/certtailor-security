@@ -4,6 +4,7 @@
      $env:RUNTIME='cloudflare'; node --test test/attack.test.js  in Cloudflare's own runtime and database */
 import test, { after, before } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import worker from '../src/index.js';
@@ -13,7 +14,7 @@ const SITE = 'https://certtailor.test', WEBHOOK_KEY = 'whsec_' + randomBytes(16)
 const base = { SITE, LIVE: 'no', TESTERS: '*', EXAMS: 'secplus,cissp,aplus-core1,aplus-core2', HASH_KEY: randomBytes(32).toString('hex'), STRIPE_SECRET_KEY: 'sk_test_local', STRIPE_WEBHOOK_SECRET: WEBHOOK_KEY,
   EMAIL_API_KEY: 'local', EMAIL_FROM: 'CertTailor <codes@certtailor.test>', STRIPE_PRICE_MONTHLY: 'price_m', STRIPE_PRICE_YEARLY: 'price_y', STRIPE_PRICE_SINGLE: 'price_s', STRIPE_PRICE_BUNDLE: 'price_b' };
 const CF = process.env.RUNTIME === 'cloudflare' && await import('miniflare');
-let mf, db, inbox = {}, stripeCalls = [], mails = [], mailDown = false /* true, or the one address that fails */, stripeDown = false, hang = '', sessions = new Map(), charges = new Map(), subStates = new Map() /* what Stripe itself says about a subscription, or 'gone' */;
+let mf, db, inbox = {}, stripeCalls = [], mails = [], mailDown = false /* true, or the one address that fails */, stripeDown = false, hang = '', recent = [] /* what Stripe lists as finished checkouts */, sessions = new Map(), charges = new Map(), subStates = new Map() /* what Stripe itself says about a subscription, or 'gone' */;
 const answer = (status, body) => ({ status, body });
 
 const outside = (url, text, method, idem) => {
@@ -23,6 +24,7 @@ const outside = (url, text, method, idem) => {
   if (u.host === 'api.stripe.com') {
     const f = Object.fromEntries(new URLSearchParams(text)); stripeCalls.push({ path: u.pathname, f, method, idem });
     if (stripeDown) return answer(500, {});
+    if (method === 'GET' && u.pathname === '/v1/checkout/sessions') return answer(200, { data: recent });
     if (u.pathname.endsWith('/customers')) return answer(200, { id: 'cus_' + f['metadata[user_id]'] });
     const [, kind, id, act] = u.pathname.match(/^\/v1\/(checkout\/sessions|subscriptions|charges)\/([^/]+)(\/expire)?$/) || [];
     if (kind === 'subscriptions') {
@@ -36,7 +38,7 @@ const outside = (url, text, method, idem) => {
   }
   throw new Error('blocked: ' + url);
 };
-const start = (bindings) => new CF.Miniflare(CF.convertV4MiniflareOptions({ modules: true, scriptPath: new URL('../src/index.js', import.meta.url).pathname.slice(process.platform === 'win32' ? 1 : 0), compatibilityDate: '2026-06-01',
+const start = (bindings) => new CF.Miniflare(CF.convertV4MiniflareOptions({ modules: true, scriptPath: fileURLToPath(new URL('../src/index.js', import.meta.url)), compatibilityDate: '2026-06-01',
   d1Databases: ['DB'], bindings, serviceBindings: { ASSETS: () => new CF.Response('page') }, outboundService: async (req) => { const a = outside(req.url, await req.text(), req.method, req.headers.get('Idempotency-Key')); return CF.Response.json(a.body, { status: a.status }); } }));
 if (!CF) globalThis.fetch = async (url, init) => {
   if (hang && new URL(url).hostname === hang) return new Promise((_, no) => init.signal.addEventListener('abort', () => no(init.signal.reason))); // Never answers.
@@ -552,6 +554,41 @@ test('the owner hears about an attack once, not every hour', { skip: !!CF }, asy
   assert.ok(mails.some((m) => /refusing to run/.test(m.subject)) && !mails.some((m) => m.text.includes(base.HASH_KEY)));
   await db.prepare("DELETE FROM rate_limits WHERE key LIKE 'bank-day:%' OR key LIKE 'told:%' OR key = 'wrong-day'").run();
 });
+const BOSS = 'owner@certtailor.test', watched = (more) => ({ ...base, DB: db, SUPPORT_EMAIL: BOSS, ...more }), toOwner = (re) => mails.filter((m) => m.to === BOSS && re.test(m.subject));
+const quiet = async () => { mails = []; await db.prepare("DELETE FROM rate_limits WHERE key LIKE 'told:%' OR key = 'hourly'").run(); };
+const askCode = (env) => ask('/api/login/start', { method: 'POST', headers: { Origin: SITE, 'Content-Type': 'application/json', 'CF-Connecting-IP': randomUUID() }, body: JSON.stringify({ email: randomUUID() + '@example.com' }) }, env);
+test('the owner hears when someone paid and got no access, once', { skip: !!CF }, async () => {
+  const u = await newUser(), old = secs() - 7200, s = (id, more) => ({ id, status: 'complete', payment_status: 'paid', created: old, subscription: null, metadata: { user_id: u.id }, ...more }), run = () => worker.scheduled({}, watched());
+  await quiet(); const got = paid(u); await hook(got);
+  recent = [s(got.data.object.id), s('cs_new', { created: secs() - 60 }), s('cs_unpaid', { payment_status: 'unpaid' }), s('cs_gone', { metadata: { user_id: randomUUID() } })];
+  await run(); assert.equal(toOwner(/paid but/).length, 0, 'access given, just paid, not paid yet and deleted accounts are all fine');
+  recent.push(s('cs_lost')); await run(); await run(); recent = [];
+  assert.equal(toOwner(/paid but/).length, 1); assert.match(toOwner(/paid but/)[0].text, /cs_lost/);
+});
+test('the owner hears when Stripe refuses our key', { skip: !!CF }, async () => {
+  await quiet(); stripeDown = true; await worker.scheduled({}, watched()); await worker.scheduled({}, watched()); stripeDown = false;
+  assert.equal(toOwner(/Stripe/).length, 1);
+});
+test('the owner hears when a page breaks for a customer, once a day for each page', { skip: !!CF }, async () => {
+  const u = await newUser(); await hook(sub(u, 'sub_' + randomUUID(), 'created', 'active')); await quiet();
+  const env = watched({ EXAMS: base.EXAMS + ',netplus' }), open = () => ask('/api/bank/netplus', { headers: { Cookie: u.cookie } }, env);
+  assert.equal((await open()).status, 500); assert.equal((await open()).status, 500);
+  assert.equal(toOwner(/error/).length, 1); assert.match(toOwner(/error/)[0].text, /no bank loaded for netplus/);
+  await ask('/api/me', {}, { ...env, HASH_KEY: 'short' }); assert.equal(toOwner(/error/).length, 1, 'a settings problem has its own warning');
+});
+test('when email is down, the owner is told another way, and the customer still gets a clear answer', { skip: !!CF }, async () => {
+  const other = []; await quiet(); mailDown = true;
+  const env = watched({ ALERT_TO: 'backup@example.test', BACKUP_MAIL: { send: async (m) => { other.push(m); } } });
+  try { for (let i = 0; i < 3; i++) assert.equal((await askCode(env)).status, 503); } finally { mailDown = false; }
+  assert.equal(other.length, 1); assert.equal(other[0].to, 'backup@example.test'); assert.equal(other[0].from, 'codes@certtailor.test'); assert.match(other[0].subject, /Sign-in emails are failing/);
+  mailDown = true; try { assert.equal((await askCode(watched({ ALERT_TO: 'x@example.test', BACKUP_MAIL: { send: async () => { throw new Error('no'); } } }))).status, 503); } finally { mailDown = false; }
+});
+test('the owner hears when the hourly job has stopped', { skip: !!CF }, async () => {
+  await quiet(); await askCode(watched()); assert.equal(toOwner(/hourly/).length, 0, 'a new site has not run it yet');
+  await worker.scheduled({}, watched()); await askCode(watched()); assert.equal(toOwner(/hourly/).length, 0);
+  await db.prepare("UPDATE rate_limits SET resets_at = 5 WHERE key = 'hourly'").run(); await askCode(watched()); await askCode(watched()); assert.equal(toOwner(/hourly/).length, 1);
+  await quiet();
+});
 test('the owner is warned at the 70th code, once, and it never gets in the way of a customer', { skip: !!CF }, async () => {
   const owner = 'owner@certtailor.test', env = { ...base, DB: db, SUPPORT_EMAIL: owner }, late = [], clear = () => db.prepare("DELETE FROM rate_limits WHERE key IN ('codes-day', 'told:emails')").run();
   const start = async (ctx) => (await worker.fetch(new Request(SITE + '/api/login/start', { method: 'POST', headers: { Origin: SITE, 'Content-Type': 'application/json', 'CF-Connecting-IP': randomUUID() }, body: JSON.stringify({ email: randomUUID() + '@example.com' }) }), env, ctx)).status;
@@ -565,7 +602,7 @@ test('the owner is warned at the 70th code, once, and it never gets in the way o
   await db.prepare("UPDATE rate_limits SET hits = 69 WHERE key = 'codes-day'").run(); await start(); assert.equal(told(), 2, 'a new day gets its own warning');
   await db.prepare("DELETE FROM rate_limits WHERE key = 'told:emails'").run(); let free; const real = env.DB, wait = new Promise((r) => (free = r));
   env.DB = { ...real, prepare: (q) => { const p = real.prepare(q); return /ON CONFLICT\(key\) DO UPDATE SET resets_at/.test(q) ? { bind: (...a) => ({ first: async () => { await wait; return p.bind(...a).first(); } }) } : p; } };
-  assert.equal(await start({ waitUntil: (p) => late.push(p) }), 200, 'the customer doesn\'t wait for the warning'); assert.equal(late.length, 1); assert.equal(told(), 2);
+  assert.equal(await start({ waitUntil: (p) => late.push(p) }), 200, 'the customer doesn\'t wait for the warning'); assert.equal(late.length, 2, 'the hourly check and the warning'); assert.equal(told(), 2);
   free(); await Promise.all(late); assert.equal(told(), 3); await clear();
 });
 test('when codes cannot be sent, the customer reads a plain sentence', async () => {

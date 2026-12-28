@@ -70,6 +70,7 @@ This describes the server in this repository, which runs at [certtailor.com](htt
 | Test settings on the live site | The server checks its setup and refuses to run |
 | Floods of requests | An address that sends more than about 120 requests a minute is turned away before the database is used. Pages are plain files, so they open without the server |
 | An attack nobody notices | Every hour the server looks for bad settings, 100 or more wrong codes in a day, 70 or more codes asked for in a day, and accounts at the daily download limit. It emails the owner once a day about each |
+| Something breaks and nobody notices | The owner gets an email, once a day at most for each, when sign-in emails fail, a customer paid but has no access, Stripe refuses the server's key, a page shows an error, or the hourly check stops running. If the email service itself is down, the alert can go through Cloudflare instead, once a backup address is set |
 
 ### Email list and visitor counts
 | Threat | Defense |
@@ -83,9 +84,9 @@ This describes the server in this repository, which runs at [certtailor.com](htt
 | Counting becomes tracking | Only daily totals are saved: no cookie, visitor number or network address. Browsers that ask not to be tracked are left out |
 
 ## Tests
-`server/test/attack.test.js` attacks the real server code with 77 tests: fake payments, 100 copies of one event, parallel code guesses, refunds in the wrong order, request floods, and more.
+`server/test/attack.test.js` attacks the real server code with 82 tests: fake payments, 100 copies of one event, parallel code guesses, refunds in the wrong order, request floods, and more.
 - In Node: every test runs.
-- In Cloudflare's own local runtime (`RUNTIME=cloudflare`): 58 run. The other 19 need Node and are skipped.
+- In Cloudflare's own local runtime (`RUNTIME=cloudflare`): 58 run. The other 24 need Node and are skipped.
 
 ```
 cd server

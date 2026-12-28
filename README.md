@@ -69,7 +69,7 @@ I also attacked a private copy of the site myself, with 10 tests: forced browsin
 | A subscription could stay open after a refund | A refund now cancels it in Stripe |
 | Stripe could retry the card of someone who canceled while a payment was failing | Canceling now stops the retries |
 
-**Continuous monitoring.** I own the alerts for the live site. Every hour the server checks itself for unsafe settings, 100 or more wrong sign-in codes in a day, unusual numbers of code requests, and accounts downloading far more than studying needs. It emails me when something looks wrong. Security events are logged for a year.
+**Continuous monitoring.** I own the alerts for the live site. Every hour the server checks itself for unsafe settings, 100 or more wrong sign-in codes in a day, unusual numbers of code requests, and accounts downloading far more than studying needs, and emails me when something looks wrong. It also compares Stripe's paid checkouts with the access it gave, so a customer who paid and got nothing is noticed. Other alerts cover failing sign-in emails, page errors and the hourly check itself stopping. Security events are logged for a year.
 
 ## Attacks I required it to survive
 I set these as launch requirements. Each one is in the [test file](server/test/attack.test.js).
@@ -89,7 +89,7 @@ I set these as launch requirements. Each one is in the [test file](server/test/a
 No outside company has tested the server.
 
 ## Security in this project
-| 46 threats | 77 attack tests | 0 passwords stored | 0 card numbers stored | 0 runtime dependencies |
+| 46 threats | 82 attack tests | 0 passwords stored | 0 card numbers stored | 0 runtime dependencies |
 |---|---|---|---|---|
 | Each written down with its defense in [docs/security.md](docs/security.md) | Run on every push | Sign-in uses one-time codes | Stripe handles cards | Less outside code to trust |
 
@@ -150,7 +150,7 @@ This is a self-assessment, not a certification.
 | A06 Vulnerable and outdated components | No runtime dependencies, `npm audit` on every push, and Dependabot |
 | A07 Authentication failures | One-time codes, attempt limits and short sessions |
 | A08 Data integrity failures | Signed webhooks and a dependency lockfile |
-| A09 Logging and monitoring failures | Event log and hourly alerts |
+| A09 Logging and monitoring failures | Event log, hourly checks, and alerts for failed emails, payments and page errors |
 | A10 Server-side request forgery | The server only calls fixed addresses, never one a visitor supplies |
 
 ## How it's built
@@ -166,7 +166,7 @@ This is a self-assessment, not a certification.
 | Pipeline | GitHub Actions pinned to exact commits, with read-only access by default |
 
 ## Run the attack tests
-77 tests cover fake payments, 100 copies of one event, parallel code guessing, refunds in the wrong order, request floods and more. Use Node 24 or later.
+82 tests cover fake payments, 100 copies of one event, parallel code guessing, refunds in the wrong order, request floods, owner alerts and more. Use Node 24 or later.
 
 ```
 cd server
