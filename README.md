@@ -1,10 +1,10 @@
-# CertTailor: cybersecurity exam prep, built to be secure
+# CertTailor: securing a live exam prep site
 
 [![Attack tests](https://github.com/lukezolotarev/certtailor-security/actions/workflows/tests.yml/badge.svg)](https://github.com/lukezolotarev/certtailor-security/actions/workflows/tests.yml)
 
-[CertTailor](https://certtailor.com) is a live cybersecurity exam prep site. It helps people study for 16 cybersecurity and IT certification exams, including Security+, CySA+, PenTest+, CISSP and CCNA. This repository holds its backend, the tests that attack it, and the security write-up.
+[CertTailor](https://certtailor.com) is a live prep site for 16 cybersecurity and IT certification exams, and it takes real payments. This repository holds its backend, tests and security write-up.
 
-**I led the security. [Claude Code](https://claude.com/claude-code), an AI coding assistant, wrote the code.**
+**I'm a cybersecurity student and the owner. I led the security. [Claude Code](https://claude.com/claude-code), an AI coding assistant, wrote the code.** The worst findings of the AI-assisted reviews I ordered were [four payment flaws](#payment-flaws-found-and-fixed), all now fixed and tested. I also ran 10 attacks against a private copy, and the server [stopped all ten](docs/penetration-test.md).
 
 [Visit the site](https://certtailor.com) | [Security write-up](docs/security.md) | [Penetration test report](docs/penetration-test.md) | [Attack tests](server/test/attack.test.js) | [Server code](server/src/index.js)
 
@@ -17,7 +17,15 @@
 | Ordered repeated security reviews and had the problems fixed | Ran the reviews and wrote the fixes |
 | Controlled the secret keys, the accounts and the decision to go live | Prepared the settings and the launch steps |
 
-I'm a cybersecurity student and the owner of CertTailor. My part is in the security rules, the launch steps, the testing and the attack list below.
+## Payment flaws found and fixed
+Claude Code ran the reviews and wrote the fixes. Each fix has a test that runs on every push.
+
+| Found | Fixed | Test |
+|---|---|---|
+| Someone could pay after deleting their account and get no access | Open checkouts are closed first. If a payment still gets through, I'm emailed to refund it, and any subscription is canceled | [Line 397](https://github.com/lukezolotarev/certtailor-security/blob/00a429757347d9b618ac0382eafe4deac0a7d170/server/test/attack.test.js#L397-L402), [line 403](https://github.com/lukezolotarev/certtailor-security/blob/00a429757347d9b618ac0382eafe4deac0a7d170/server/test/attack.test.js#L403-L411) |
+| A second charge was possible while Stripe's message was late | A new purchase is refused until the first one is settled | [Line 623](https://github.com/lukezolotarev/certtailor-security/blob/00a429757347d9b618ac0382eafe4deac0a7d170/server/test/attack.test.js#L623-L628) |
+| A subscription could stay open after a refund | A full refund now cancels it in Stripe | [Line 429](https://github.com/lukezolotarev/certtailor-security/blob/00a429757347d9b618ac0382eafe4deac0a7d170/server/test/attack.test.js#L429-L439), [line 629](https://github.com/lukezolotarev/certtailor-security/blob/00a429757347d9b618ac0382eafe4deac0a7d170/server/test/attack.test.js#L629-L636) |
+| Stripe could retry the card of someone who canceled while a payment was failing | Canceling now stops the retries | [Line 678](https://github.com/lukezolotarev/certtailor-security/blob/00a429757347d9b618ac0382eafe4deac0a7d170/server/test/attack.test.js#L678-L686) |
 
 ## Security rules I set
 | My rule | Security principle | How the project enforces it |
@@ -53,21 +61,12 @@ I'm a cybersecurity student and the owner of CertTailor. My part is in the secur
 
 The question banks and the rest of the site are private.
 
-## Penetration testing, hardening and monitoring
-**Penetration testing.** I directed repeated AI-assisted attack testing of my own site, against the code and from outside on the live site. It covered sign-in, access control, payments, injection, session theft and request floods. The latest outside check tried forged payment messages, fake sessions, hidden files, path tricks, cross-site requests and old TLS versions. All were refused.
+## Penetration testing and monitoring
+**Penetration testing.** I directed repeated [AI-assisted attack testing](docs/security.md#reviews) of my own site, against the code and from outside on the live site.
 
-I also attacked a private copy of the site myself, with 10 tests: forced browsing, missing sign-in, a fake session, webhook forgery, cross-site requests, brute force, broken access control, price tampering, cookie theft and injection. The site stopped all ten. Read my [penetration test report](docs/penetration-test.md).
+I also ran 10 attacks against a private copy, with commands Claude Code prepared: forced browsing, missing sign-in, a fake session, webhook forgery, cross-site requests, brute force, broken access control, price tampering, cookie theft and injection. The site [stopped all ten](docs/penetration-test.md).
 
 ![My terminal during the first five attacks, with the server refusing each one](docs/images/pentest-terminal.png)
-
-**Backend security improvements.** Problems the testing found, now fixed:
-
-| Found | Fixed |
-|---|---|
-| Someone could pay after deleting their account and get no access | Open checkouts are closed first, and a payment for a deleted account is stopped |
-| A second charge was possible while Stripe's message was late | A new purchase is refused until the first one is settled |
-| A subscription could stay open after a refund | A refund now cancels it in Stripe |
-| Stripe could retry the card of someone who canceled while a payment was failing | Canceling now stops the retries |
 
 **Continuous monitoring.** I own the alerts for the live site. Every hour the server checks itself for unsafe settings, 100 or more wrong sign-in codes in a day, unusual numbers of code requests, and accounts downloading far more than studying needs, and emails me when something looks wrong. It also compares Stripe's paid checkouts with the access it gave, so a customer who paid and got nothing is noticed. Other alerts cover failing sign-in emails, page errors and the hourly check itself stopping. Security events are logged for a year.
 
@@ -76,7 +75,7 @@ I set these as launch requirements. Each one is in the [test file](server/test/a
 
 | Attack | Weakness | What stops it | Result |
 |---|---|---|---|
-| Open `/admin` or another hidden address | Forced browsing (CWE-425) | No admin page exists, and unknown paths look the same | 404 |
+| Open `/api/admin` or another hidden address | Forced browsing (CWE-425) | Unknown paths and my read-only owner page give everyone else the same answer | 404 |
 | Open an exam or account that isn't yours | Broken access control, IDOR (CWE-639) | The user comes from the session, never from the request | Refused |
 | Send `price: 1` or `quantity: -1` | Parameter tampering (CWE-472) | The server picks the price and quantity | Ignored |
 | Forge a "payment complete" message | Improper signature check (CWE-347) | HMAC-SHA-256 signature and time limit | 400 |
@@ -89,7 +88,7 @@ I set these as launch requirements. Each one is in the [test file](server/test/a
 No outside company has tested the server.
 
 ## Security in this project
-| 46 threats | 82 attack tests | 0 passwords stored | 0 card numbers stored | 0 runtime dependencies |
+| 47 threats | 82 automated tests | 0 passwords stored | 0 card numbers stored | 0 runtime dependencies |
 |---|---|---|---|---|
 | Each written down with its defense in [docs/security.md](docs/security.md) | Run on every push | Sign-in uses one-time codes | Stripe handles cards | Less outside code to trust |
 
@@ -148,7 +147,7 @@ This is a self-assessment, not a certification.
 | A04 Insecure design | Written threat list, with limits built into each flow |
 | A05 Security misconfiguration | Setup check that stops the server, and strict headers |
 | A06 Vulnerable and outdated components | No runtime dependencies, `npm audit` on every push, and Dependabot |
-| A07 Authentication failures | One-time codes, attempt limits and short sessions |
+| A07 Authentication failures | One-time codes, attempt limits and sessions that expire |
 | A08 Data integrity failures | Signed webhooks and a dependency lockfile |
 | A09 Logging and monitoring failures | Event log, hourly checks, and alerts for failed emails, payments and page errors |
 | A10 Server-side request forgery | The server only calls fixed addresses, never one a visitor supplies |

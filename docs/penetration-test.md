@@ -14,10 +14,10 @@
 | 1 | Looked for an admin page, Git files and server source code | Forced browsing (CWE-425) | 404 | 404 on all four paths |
 | 2 | Asked for paid questions without signing in | Missing authentication (CWE-306) | 401 | 401 |
 | 3 | Asked for paid questions with a made-up session cookie | Improper authentication (CWE-287) | 401 | 401 |
-| 4 | Sent a payment message with a current time and a forged signature | Improper signature check (CWE-347) | 400 | 400, "Bad signature." |
+| 4 | Sent a fake message to the payment webhook with a current time and a forged signature | Improper signature check (CWE-347) | 400 | 400, "Bad signature." |
 | 5 | Sent a sign-out request that claimed to come from another website | Cross-site request forgery (CWE-352) | 403 | 403, "Not allowed." |
 | 6 | Guessed a sign-in code five times, then tried the real code | Brute force (CWE-307) | 401 every time | 401 six times. The real code was refused too |
-| 7 | Signed in, then opened an exam that account hadn't bought | Broken access control (CWE-639) | 403 | 403, "This exam is not in your plan." |
+| 7 | Signed in, then opened an exam that account hadn't bought | Broken access control (CWE-862) | 403 | 403, "This exam is not in your plan." |
 | 8 | Sent a checkout request with a price of 1 and a quantity of -1 | Parameter tampering (CWE-472) | Fake values ignored | 200 with a normal checkout. The fake values were ignored |
 | 9 | Checked whether scripts could read the session cookie | Cookie without HttpOnly (CWE-1004) | HttpOnly and Secure set | Both set |
 | 10 | Sent a database command and a script as an email address | SQL injection (CWE-89) and XSS (CWE-79) | 400 | 400 for both |
@@ -90,7 +90,7 @@ Attacks 6 to 10, run on December 27, 2026, 3:47 PM against the practice copy
 5. **Cross-site request:** changes are accepted only when the `Origin` header is the site's own address.
 6. **Brute force:** a code allows five tries, and each try is counted before the code is checked. After that, even the right code is dead.
 7. **Broken access control:** signing in proves who you are (authentication). The server checks separately what you own (authorization).
-8. **Price tampering:** the browser only names a plan. The server chooses the price and always uses a quantity of one.
+8. **Price tampering:** the browser only names a plan. The server chooses the price and always uses a quantity of one. The reply doesn't show the price, so an [automated test](https://github.com/lukezolotarev/certtailor-security/blob/00a429757347d9b618ac0382eafe4deac0a7d170/server/test/attack.test.js#L114-L123) checks what the server sends to Stripe.
 9. **Cookie theft:** `HttpOnly` hides the session cookie from scripts, and `Secure` keeps it off unencrypted connections.
 10. **Injection:** the input rules refuse these addresses. Behind them, every query uses bound values, so text is never run as a command.
 

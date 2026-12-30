@@ -81,7 +81,7 @@ This describes the server in this repository, which runs at [certtailor.com](htt
 | A stranger opens the stats or the list | Only the account in `OWNER_EMAIL` can, with a sign-in from the last day, or the last hour for the list. Everyone else gets "Not found". Each download is logged |
 | A formula hidden in a downloaded address | Addresses that start like a spreadsheet formula can't join |
 | Fake visits use up the database's daily writes | 20 messages a minute per address, 8,000 a day in all, and a few rows for each. After that only the counting stops |
-| Counting becomes tracking | Only daily totals are saved: no cookie, visitor number or network address. Browsers that ask not to be tracked are left out |
+| Counting becomes tracking | Visits are saved only as daily totals: no cookie, visitor number or network address. Browsers that ask not to be tracked are left out. A new account or mailing list sign-up also keeps where it came from, such as TikTok, until the person deletes the account or unsubscribes |
 
 ## Tests
 `server/test/attack.test.js` attacks the real server code with 82 tests: fake payments, 100 copies of one event, parallel code guesses, refunds in the wrong order, request floods, and more.
